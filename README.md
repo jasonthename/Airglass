@@ -89,13 +89,14 @@ Airglass uses a view-only stream with a maximum dimension of 1920 pixels, up to 
 | --- | --- |
 | Wireless debugging is missing | Search Android Settings for **Developer options**. Device policies and manufacturer restrictions can limit access. |
 | QR scanning stalls | Generate a new QR code or switch to six-digit pairing. Check Local Network permission and whether the Wi-Fi network isolates devices. |
+| The phone stays on Pairing | Check Local Network access for Airglass. If adb reports `No route to host` while the phone is reachable, wait for other debugging sessions to finish, restart adb with `adb kill-server` and `adb start-server`, then scan a new code. Restarting adb interrupts active debugging sessions. |
 | The phone paired but won’t connect | Recheck the current connection port. It can change when the phone rejoins Wi-Fi. VPNs and guest networks can block discovery. |
 | Airglass can’t find a tool | Confirm the installation paths above and reopen Airglass after installing the missing tool. |
 
 ## Development
 
-Run `./test.sh` from the repository root. The tests simulate adb and scrcpy, check device selection and connection errors, verify recording arguments, and decode a generated QR image with Apple Vision. Live mirroring and MP4 playback still need verification on a physical phone.
+Run `./test.sh` from the repository root. The tests simulate adb and scrcpy, check device selection and connection errors, verify recording arguments, and decode a generated QR image with Apple Vision. QR pairing and wireless connection have also been verified with a physical Android phone. Verify live mirroring and MP4 playback separately.
 
-The SwiftUI screens and illustrations are in [Main.swift](Main.swift) and [Artwork.swift](Artwork.swift). [Session.swift](Session.swift) manages pairing and session state. [Bridge.swift](Bridge.swift) launches the external tools and parses their output.
+Airglass combines adb discovery with macOS [Bonjour](Bonjour.swift) to find pairing and connection services. The SwiftUI screens and illustrations are in [Main.swift](Main.swift) and [Artwork.swift](Artwork.swift). [Session.swift](Session.swift) manages pairing and session state. [Bridge.swift](Bridge.swift) launches the external tools and parses their output.
 
 See Google’s [wireless debugging guide](https://developer.android.com/tools/adb#wireless) and [ADB Wi-Fi architecture](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/adb_wifi.md) for protocol details.

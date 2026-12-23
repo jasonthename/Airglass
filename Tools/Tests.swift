@@ -80,18 +80,23 @@ struct Tests {
         let ticket = qr.ticket!
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
-        let bitmap = qrImage(ticket.payload)!
+        let bitmap = qr.pairingImage!
         let canvas = CIImage(cgImage:bitmap).composited(over:CIImage(color:.white).cropped(to:CGRect(x:-50,y:-50,width:bitmap.width+100,height:bitmap.height+100)))
         try VNImageRequestHandler(ciImage:canvas).perform([request])
         precondition(request.results?.first?.payloadStringValue == ticket.payload)
         precondition(ticket.match(services) == nil)
-        try write("services","\(ticket.name) _adb-tls-pairing._tcp 192.168.1.8:37123")
+        try write("services","")
+        let nativePair = Service(name:ticket.name, pairing:true, target:Endpoint("192.168.1.8:37123")!)
+        await qr.scan(additionalServices:[Service(name:"studio-other",pairing:true,target:nativePair.target)])
+        precondition(qr.ticket?.name == ticket.name)
+
         try write("expected",ticket.password)
-        await qr.scan()
-        precondition(qr.ticket == nil && qr.page == .mirror && qr.chosen?.service == "adb-example")
+        await qr.scan(additionalServices:[nativePair])
+        precondition(qr.pairingImage == nil && qr.ticket == nil && qr.page == .mirror && qr.chosen?.service == "adb-example")
         qr.connectText = "192.168.1.8:37123"
         await qr.connect()
         precondition(qr.error?.contains("pairing port") == true)
+        print("PASS  Native discovery fallback when adb reports no services")
         let multiple = Session(tools)
         await multiple.scan()
         precondition(multiple.page == .mirror && multiple.phones.count == 2 && multiple.chosen == nil)

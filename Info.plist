@@ -7,8 +7,8 @@
 <key>CFBundleIdentifier</key><string>local.airglass.AndroidMirror</string>
 <key>CFBundleIconFile</key><string>Airglass.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0.1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocationUsageDescription</key><string>Show your Mac’s Wi-Fi network name so you can match it on your Android phone. Airglass does not request your coordinates.</string>

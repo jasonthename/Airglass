@@ -89,8 +89,8 @@ struct Home: View {
     @ViewBuilder var art: some View {
         if session.page == .pair && session.qr {
             VStack(spacing:25) {
-                if let ticket = session.ticket {
-                    QRPanel(ticket:ticket).id(ticket.name)
+                if let code = session.pairingImage {
+                    QRPanel(code:code)
                     Button { session.mode(true) } label: { Label("New QR code", systemImage:"arrow.clockwise") }
                 } else if session.busy != nil { ProgressView() }
                 else {
@@ -188,8 +188,9 @@ struct Home: View {
             Spacer()
             if session.ticket != nil || session.busy != nil {
                 HStack(spacing:10) {
-                    ProgressView().controlSize(.small)
-                    Text(session.busy ?? "Waiting for your phone to scan…").fontWeight(.medium)
+                    if session.busy != nil { ProgressView().controlSize(.small) }
+                    else { Image(systemName:"qrcode.viewfinder").foregroundStyle(blue) }
+                    Text(session.busy ?? "Ready to scan with your phone").fontWeight(.medium)
                 }.frame(maxWidth:.infinity).frame(height:48).background(mist,in:RoundedRectangle(cornerRadius:12))
             } else if session.error == nil { detail("QR code expired. Generate a new one to continue.") }
             Spacer()

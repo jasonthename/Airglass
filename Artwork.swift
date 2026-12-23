@@ -156,17 +156,12 @@ func qrImage(_ payload: String) -> CGImage? {
 }
 
 struct QRPanel: View {
-    let ticket: Ticket
-    @State private var code: CGImage?
+    let code: CGImage
     var body: some View {
-        Group {
-            if let code {
-                Image(decorative:code,scale:1).interpolation(.none).resizable()
-            } else { ProgressView() }
-        }.frame(width:220,height:220).padding(24).background(.white,in:RoundedRectangle(cornerRadius:20))
+        Image(code, scale:1, label: Text("Scan this QR code from Wireless debugging"))
+            .interpolation(.none).resizable()
+            .frame(width:220,height:220).padding(24).background(.white,in:RoundedRectangle(cornerRadius:20))
             .shadow(color:blue.opacity(0.12),radius:15,y:7)
-            .onAppear { code = qrImage(ticket.payload) }
-            .accessibilityLabel("Scan this QR code from Wireless debugging")
     }
 }
 

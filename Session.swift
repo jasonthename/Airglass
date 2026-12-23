@@ -49,10 +49,24 @@ enum Page: Int, CaseIterable { case prepare, pair, mirror
 @MainActor
 final class Session: ObservableObject {
     let bridge: Bridge
+    private let bonjour = Bonjour()
     @Published var page = Page.prepare
     @Published var guide = 0
     @Published var qr = true
-    @Published var ticket: Ticket?
+    @Published private(set) var ticket: Ticket?
+    private(set) var pairingImage: CGImage?
+    private func issueTicket(_ enabled: Bool) {
+        ticket = nil
+        pairingImage = nil
+        guard enabled else { return }
+        let next = Ticket()
+        guard let image = qrImage(next.payload) else {
+            error = "Couldn’t draw the QR code. Try a new code or use six-digit pairing."
+            return
+        }
+        pairingImage = image
+        ticket = next
+    }
     @Published var pairText = ""
     @Published var code = ""
     @Published var connectText = ""
@@ -88,7 +102,7 @@ final class Session: ObservableObject {
         page = next
         code = ""
         error = nil
-        ticket = next == .pair && qr ? Ticket() : nil
+        issueTicket(next == .pair && qr)
         manual = false
         if next == .pair { paired = nil; connectText = ""; pairText = ""; autoConnect = nil; pairedName = nil }
     }
@@ -98,9 +112,11 @@ final class Session: ObservableObject {
         qr = useQR
         error = nil
         code = ""
-        ticket = qr ? Ticket() : nil
+        issueTicket(qr)
     }
     func poll() async {
+        bonjour.start()
+        defer { bonjour.stop() }
         while !Task.isCancelled {
             if busy == nil && live == nil { await scan() }
             let delay: UInt64 = page == .pair ? 1 : page == .mirror ? 2 : 5
@@ -111,7 +127,7 @@ final class Session: ObservableObject {
             }
         }
     }
-    func scan() async {
+    func scan(additionalServices: [Service] = []) async {
         if bridge.issue != nil { return }
         let revision = epoch
         let devices = await bridge.command(["devices","-l"])
@@ -123,8 +139,13 @@ final class Session: ObservableObject {
         }
         let discovery = await bridge.command(["mdns","services"])
         guard epoch == revision, !locked, !Task.isCancelled else { return }
-        scanError = !discovery.success && page == .pair && qr ? "Discovery is unavailable. Use a pairing code instead." : nil
-        services = Service.parse(discovery.output)
+        var discovered = bonjour.services + additionalServices
+        for service in Service.parse(discovery.output) where !discovered.contains(service) {
+            discovered.append(service)
+        }
+        services = discovered
+        scanError = bonjour.unavailable && services.isEmpty && page == .pair && qr
+            ? "Check Local Network access for Airglass in System Settings or use a pairing code." : nil
         phones = Phone.parse(devices.output, services: services)
         if !didStart {
             didStart = true
@@ -141,7 +162,7 @@ final class Session: ObservableObject {
             error = nil
         }
         if page == .pair, qr, let ticket {
-            if Date() >= ticket.expires { self.ticket = nil }
+            if Date() >= ticket.expires { issueTicket(false) }
             else if let target = ticket.match(services) { await pair(target, secret: ticket.password) }
         } else if page == .mirror, let paired, !manual, chosen == nil,
                   let match = services.first(where: { !$0.pairing && $0.target.host == paired.host }),
@@ -154,8 +175,8 @@ final class Session: ObservableObject {
     func pair(_ target: Endpoint, secret: String) async {
         guard !locked else { return }
         epoch += 1
-        ticket = nil
-        busy = "Pairing…"
+        issueTicket(false)
+        busy = "Phone found. Pairing…"
         error = nil
         code = ""
         let reply = await bridge.command(["pair",target.address], secret: secret, timeout: 18)
