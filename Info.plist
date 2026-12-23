@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>Airglass</string>
+<key>CFBundleName</key><string>Airglass</string>
+<key>CFBundleExecutable</key><string>Airglass</string>
+<key>CFBundleIdentifier</key><string>local.airglass.AndroidMirror</string>
+<key>CFBundleIconFile</key><string>Airglass.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSLocationUsageDescription</key><string>Show your Mac’s Wi-Fi network name so you can match it on your Android phone. Airglass does not request your coordinates.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>Show your Mac’s Wi-Fi name to help you connect the phone to the same network.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Find and connect to your Android phone for wireless screen mirroring.</string>
+<key>NSBonjourServices</key><array><string>_adb-tls-pairing._tcp</string><string>_adb-tls-connect._tcp</string></array>
+</dict></plist>

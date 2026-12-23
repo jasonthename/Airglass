@@ -1,0 +1,12 @@
+.DS_Store
+/build/
+.build/
+DerivedData/
+xcuserdata/
+*.app/
+*.dSYM/
+*.mp4
+*.mov
+*.zip
+.env
+.env.*

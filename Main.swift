@@ -1,0 +1,337 @@
+import SwiftUI
+import AppKit
+
+@MainActor final class Delegate: NSObject, NSApplicationDelegate {
+    let session = Session()
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { session.quit() }
+}
+
+#if !TESTING
+@main
+struct Airglass: App {
+    @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
+    var body: some Scene {
+        Window("Airglass", id:"airglass") {
+            Home(session:delegate.session)
+                .preferredColorScheme(.light)
+        }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
+        .commands { CommandGroup(replacing:.newItem) {} }
+    }
+}
+#endif
+
+struct Action: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size:15,weight:.semibold)).foregroundStyle(.white)
+            .frame(maxWidth:.infinity).frame(height:45)
+            .background(blue.opacity(configuration.isPressed ? 0.76 : 1),in:RoundedRectangle(cornerRadius:12))
+            .contentShape(Rectangle())
+    }
+}
+
+struct Home: View {
+    @ObservedObject var session: Session
+    @StateObject private var wifi = WiFi()
+    @State private var network = false
+    @State private var help = false
+    var body: some View {
+        VStack(spacing:0) {
+            HStack(spacing:9) {
+                Image(systemName:"rectangle.on.rectangle").font(.system(size:18,weight:.bold)).foregroundStyle(blue)
+                Text("Airglass").font(.system(size:18,weight:.bold)).tracking(-0.45)
+                Spacer()
+                Button { wifi.refresh(); network.toggle() } label: {
+                    HStack(spacing:7) {
+                        Image(systemName:wifi.enabled ? "wifi" : "wifi.slash").foregroundStyle(blue)
+                        Text(wifi.label).lineLimit(1).truncationMode(.middle)
+                        if let strength = wifi.strength {
+                            Circle().fill(secondaryText.opacity(0.5)).frame(width:3,height:3)
+                            Text(strength).foregroundStyle(secondaryText)
+                        }
+                        Image(systemName:"chevron.down").font(.system(size:10,weight:.semibold))
+                    }.font(.system(size:13,weight:.medium)).padding(.horizontal,12).frame(height:31)
+                        .background(Color.black.opacity(0.04),in:Capsule())
+                }.help("Wi-Fi name and signal strength").popover(isPresented:$network) { NetworkInfo(wifi:wifi) }
+                Button { help.toggle() } label: {
+                    Image(systemName:"questionmark.circle").font(.system(size:19)).foregroundStyle(secondaryText).frame(width:31,height:31)
+                }.help("Connection help").sheet(isPresented:$help) { HelpSheet() }
+            }.padding(.leading,86).padding(.trailing,20).frame(height:60)
+            HStack(spacing:0) {
+                ZStack {
+                    GridPaper()
+                    art
+                }.frame(width:344).clipShape(RoundedRectangle(cornerRadius:21))
+                VStack(alignment:.leading,spacing:0) {
+                    steps
+                    Spacer().frame(height:29)
+                    switch session.page {
+                    case .prepare: prepare
+                    case .pair: pairing
+                    case .mirror: mirror
+                    }
+                }.padding(.horizontal,38).padding(.vertical,21).frame(maxWidth:.infinity)
+            }.padding(.leading,18).padding(.bottom,18)
+        }.font(.system(size:14)).foregroundStyle(ink).tint(blue).buttonStyle(.plain)
+        .frame(width:848,height:596).background(.white).ignoresSafeArea()
+        .task { await session.poll() }
+        .task {
+            while !Task.isCancelled {
+                wifi.refresh()
+                try? await Task.sleep(nanoseconds:5_000_000_000)
+            }
+        }
+    }
+    @ViewBuilder var art: some View {
+        if session.page == .pair && session.qr {
+            VStack(spacing:25) {
+                if let ticket = session.ticket {
+                    QRPanel(ticket:ticket).id(ticket.name)
+                    Button { session.mode(true) } label: { Label("New QR code", systemImage:"arrow.clockwise") }
+                } else if session.busy != nil { ProgressView() }
+                else {
+                    Image(systemName:"qrcode").font(.system(size:70))
+                    Button("Generate new QR code") { session.mode(true) }.buttonStyle(.borderedProminent)
+                }
+            }.foregroundStyle(blue).fontWeight(.semibold)
+        } else if session.page == .mirror && ((session.chosen != nil && !session.manual) || session.live != nil) {
+            VStack(spacing:24) {
+                DisplayDiagram()
+                Label(session.live == nil ? "Connected over Wi-Fi" : (session.record ? "Recording" : "Mirroring"),systemImage:session.live == nil ? "wifi" : "circle.fill")
+                    .fontWeight(.semibold).foregroundStyle(session.live != nil && session.record ? Color.red : blue)
+            }
+        } else {
+            let kind: Diagram = session.page == .prepare ? (session.guide == 0 ? .build : .wireless) : session.page == .pair ? .code : .connect
+            VStack(spacing:28) {
+                PhoneDiagram(kind:kind).id(kind).transition(.opacity)
+                HStack(spacing:14) {
+                    if session.page == .prepare { arrow("left") }
+                    Text(kind.title).font(.system(size:14,weight:.semibold)).frame(minWidth:146)
+                    if session.page == .prepare { arrow("right") }
+                }.frame(height:33)
+            }
+        }
+    }
+    func arrow(_ direction:String) -> some View {
+        Button { withAnimation(.easeOut(duration:0.18)) { session.guide = 1 - session.guide } } label: {
+            Image(systemName:"chevron."+direction).font(.system(size:13,weight:.semibold)).frame(width:32,height:32)
+                .background(.white.opacity(0.86),in:Circle())
+        }.accessibilityLabel(direction == "left" ? "Previous illustration" : "Next illustration")
+    }
+    var steps: some View {
+        HStack(spacing:11) {
+            ForEach(Page.allCases,id:\.rawValue) { p in
+                let current = session.page.rawValue
+                let done = p.rawValue < current
+                let active = session.page == p
+                if p != .prepare { Rectangle().fill(done || active ? blue.opacity(0.38) : rule).frame(height:1.4) }
+                Button { if p != session.page { session.go(p) } } label: {
+                    HStack(spacing:7) {
+                        ZStack {
+                            Circle().fill(active ? blue : done ? mist : Color.black.opacity(0.06))
+                            if done { Image(systemName:"checkmark").font(.system(size:11,weight:.bold)).foregroundStyle(blue) }
+                            else { Text("\(p.rawValue+1)").foregroundStyle(active ? Color.white : secondaryText) }
+                        }.frame(width:24,height:24)
+                        Text(p.label).fixedSize().foregroundStyle(active ? blue : secondaryText)
+                    }.font(.system(size:13,weight:.semibold))
+                }.disabled(session.locked)
+            }
+        }
+    }
+    func title(_ text:String) -> some View {
+        Text(text).font(.system(size:30,weight:.bold)).tracking(-0.8).padding(.bottom,9).lineLimit(1).minimumScaleFactor(0.82)
+    }
+    func detail(_ text:LocalizedStringKey) -> some View {
+        Text(text).font(.system(size:14.5)).foregroundStyle(secondaryText).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+    }
+    func guideRow(_ index:Int, _ icon:String, _ name:String, _ body:LocalizedStringKey) -> some View {
+        Button { withAnimation(.easeOut(duration:0.18)) { session.guide = index } } label: {
+            HStack(alignment:.top,spacing:14) {
+                Image(systemName:icon).font(.system(size:17,weight:.medium)).foregroundStyle(blue)
+                    .frame(width:35,height:35).background(mist,in:RoundedRectangle(cornerRadius:10))
+                VStack(alignment:.leading,spacing:6) {
+                    Text(name).font(.system(size:16,weight:.semibold))
+                    detail(body)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Image(systemName:"chevron.right").font(.system(size:11,weight:.bold)).foregroundStyle(session.guide == index ? blue : secondaryText.opacity(0.45)).padding(.top,5)
+            }.contentShape(Rectangle())
+        }.help("Show illustration")
+    }
+    var prepare: some View {
+        Group {
+            title("Set up your phone")
+            detail("Connect your Android and Mac to the same Wi-Fi network, then open **Settings** on your phone.")
+            Spacer()
+            guideRow(0,"gearshape","Enable developer options","Open **About phone** and tap **Build number** seven times. On Samsung, look under **Software information**. Enter your PIN if asked.")
+            Spacer()
+            guideRow(1,"wifi","Turn on wireless debugging","Search Settings for **Developer options**. Turn on **Wireless debugging**, then tap its name to open it.")
+            Spacer()
+            alerts
+            primary("Continue to pairing","arrow.right") { session.go(.pair) }
+            link("Already paired? Connect") { session.go(.mirror) }
+        }
+    }
+    @ViewBuilder var pairing: some View {
+        title("Pair your phone")
+        Picker("Pairing method",selection:Binding(get:{session.qr},set:{session.mode($0)})) {
+            Text("QR code").tag(true)
+            Text("Pairing code").tag(false)
+        }.pickerStyle(.segmented).labelsHidden().controlSize(.large).disabled(session.locked).padding(.bottom,21)
+        if session.qr {
+            detail("On the **Wireless debugging** screen, tap **Pair device with QR code**. Use the scanner that opens to scan the code on the left.")
+            Spacer().frame(height:19)
+            detail("Keep this code private. Pairing gives this Mac debugging access to your phone.")
+            Spacer()
+            if session.ticket != nil || session.busy != nil {
+                HStack(spacing:10) {
+                    ProgressView().controlSize(.small)
+                    Text(session.busy ?? "Waiting for your phone to scan…").fontWeight(.medium)
+                }.frame(maxWidth:.infinity).frame(height:48).background(mist,in:RoundedRectangle(cornerRadius:12))
+            } else if session.error == nil { detail("QR code expired. Generate a new one to continue.") }
+            Spacer()
+            alerts
+            primary("Use a pairing code","number",enabled: !session.locked) { session.mode(false) }
+        } else {
+            detail("Tap **Pair device with pairing code**. Keep the dialog open and copy both values from it.")
+            Spacer().frame(height:16)
+            field("Pairing IP address & port","192.168.1.8:37123",$session.pairText)
+            if let first = session.suggested.first, session.pairText.isEmpty {
+                Menu("Use a detected address") {
+                    ForEach(Array(Set(session.suggested)),id:\.self) { endpoint in
+                        Button(endpoint.address) { session.pairText = endpoint.address }
+                    }
+                }.menuStyle(.borderlessButton).fixedSize().help("Check that your phone shows \(first.address)").padding(.top,4)
+            }
+            VStack(alignment:.leading,spacing:5) {
+                Text("Six-digit pairing code").fontWeight(.medium)
+                SecureField("000000",text:$session.code).textFieldStyle(.roundedBorder).controlSize(.large).font(.system(size:15,design:.monospaced))
+                    .onChange(of:session.code) { _,new in
+                        session.code = String(new.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                    }
+            }.padding(.top,12).disabled(session.locked)
+            Spacer()
+            alerts
+            primary(session.busy ?? "Pair phone","link",enabled:session.pairingEndpoint != nil && session.validCode && !session.locked) {
+                if let target = session.pairingEndpoint {
+                    let code = session.code
+                    Task { await session.pair(target,secret:code) }
+                }
+            }
+        }
+        link("Already paired? Connect") { session.go(.mirror) }
+    }
+    @ViewBuilder var mirror: some View {
+        if let phone = session.live {
+            title(session.stopping ? "Stopping mirror…" : "Mirroring your phone")
+            detail("**\(phone.model)** is open in a separate window. Use your phone to control it.")
+            Spacer()
+            if session.record { Label("Recording screen to MP4", systemImage:"record.circle").foregroundStyle(.red).fontWeight(.semibold).padding(.bottom,16) }
+            detail("When you’re finished, turn off **Wireless debugging** on your phone.")
+            Spacer()
+            primary("Stop mirroring","stop.fill",enabled:!session.stopping) { session.stop() }
+        } else if !session.manual && !session.phones.isEmpty && (session.chosen != nil || session.paired == nil) {
+            title("Ready to mirror")
+            detail("Your screen will open in a separate window. Control your phone directly. Audio stays on the phone.")
+            Spacer()
+            Text("Connected device").fontWeight(.semibold).padding(.bottom,5)
+            Picker("Device",selection:$session.selected) {
+                if session.chosen == nil { Text("Choose a phone").tag("") }
+                ForEach(session.phones) { phone in
+                    Text(phone.model + "  ·  " + (phone.endpoint(in:session.services)?.address ?? phone.service)).tag(phone.id)
+                }
+            }.labelsHidden().controlSize(.large).frame(maxWidth:.infinity)
+            Toggle("Record screen to MP4",isOn:$session.record).toggleStyle(.switch).controlSize(.small).padding(.vertical,13)
+            detail("View only  ·  1920 px max  ·  30 fps max  ·  8 Mbps")
+            if let url = session.saved {
+                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
+                    Label("Show recording in Finder",systemImage:"folder")
+                }.foregroundStyle(blue).padding(.top,12)
+            }
+            Spacer()
+            alerts
+            primary(session.record ? "Choose file & mirror" : "Start mirroring","rectangle.on.rectangle",enabled:session.chosen != nil) { session.startMirror() }
+            link("Connect another phone") { session.manual = true; session.paired = nil; session.connectText = ""; session.error = nil }
+        } else {
+            title(session.paired == nil ? "Connect your phone" : "Phone paired")
+            detail("Airglass looks for connected phones automatically. To connect manually, go to the main **Wireless debugging** screen.")
+            Spacer()
+            field("Connection IP address & port","192.168.1.8:41235",$session.connectText)
+            HStack(alignment:.top,spacing:8) {
+                Image(systemName:"info.circle").foregroundStyle(blue)
+                detail("Use the port next to **IP address & port**. It usually differs from the pairing port.")
+            }.padding(.top,13)
+            Spacer()
+            alerts
+            primary(session.busy ?? "Connect","link",enabled:Endpoint(session.connectText) != nil && !session.locked) {
+                Task { await session.connect() }
+            }
+            if !session.phones.isEmpty {
+                link("Show connected phones") { session.manual = false; session.paired = nil; session.error = nil }
+            } else { link("Pair a phone") { session.go(.pair) } }
+        }
+    }
+    @ViewBuilder var alerts: some View {
+        if let text = session.bridge.issue ?? session.error ?? session.scanError {
+            Text(text).font(.system(size:13,weight:.medium)).foregroundStyle(Color(red:0.73,green:0.19,blue:0.07))
+                .fixedSize(horizontal:false,vertical:true).padding(.vertical,6)
+        }
+    }
+    func field(_ label:String,_ example:String,_ text:Binding<String>) -> some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text(label).fontWeight(.medium)
+            TextField(example,text:text).textFieldStyle(.roundedBorder).controlSize(.large)
+                .font(.system(size:15,design:.monospaced)).disabled(session.locked).onChange(of:text.wrappedValue) { _,_ in session.error = nil }
+        }
+    }
+    func primary(_ text:String,_ icon:String,enabled:Bool = true,_ run:@escaping ()->Void) -> some View {
+        Button(action:run) { HStack(spacing:9) { Text(text); Image(systemName:icon).font(.system(size:14,weight:.semibold)) } }
+            .buttonStyle(Action()).disabled(!enabled).opacity(enabled ? 1:0.48).keyboardShortcut(.defaultAction)
+    }
+    func link(_ text:String,_ run:@escaping ()->Void) -> some View {
+        Button(action:run) { Text(text).font(.system(size:13.5,weight:.medium)).foregroundStyle(blue).frame(maxWidth:.infinity).contentShape(Rectangle()) }
+            .padding(.top,15).disabled(session.locked)
+    }
+}
+
+struct NetworkInfo: View {
+    @ObservedObject var wifi: WiFi
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("Mac Wi-Fi").font(.headline)
+            Text(wifi.ssid ?? (wifi.enabled ? "Network name unavailable" : "Wi-Fi is off")).font(.title3.bold())
+            if let db = wifi.rssi, let label = wifi.strength {
+                Label("\(label) signal  ·  \(db) dBm",systemImage:"wifi")
+            }
+            if wifi.enabled && wifi.ssid == nil {
+                Text("macOS may hide the network name without Location Services access. Pairing works without it.").fixedSize(horizontal:false,vertical:true)
+                Button(wifi.status == .notDetermined ? "Allow network name access" : "Open Location Services") { wifi.reveal() }.buttonStyle(.bordered)
+            }
+            Button("Open Wi-Fi Settings") { NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.wifi-settings-extension")!) }.foregroundStyle(blue)
+        }.frame(width:255,alignment:.leading).padding(20).font(.system(size:13.5))
+    }
+}
+
+struct HelpSheet: View {
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        VStack(alignment:.leading,spacing:18) {
+            Text("Connection help").font(.title.bold())
+            tip("Can’t find Wireless debugging?", "On Android 11 or later, search Settings for Build number. Tap it seven times, then look under System or Developer options. Names vary by manufacturer.")
+            tip("Phone isn’t showing up?", "Use the same trusted Wi-Fi on both devices. Allow Local Network access in Mac Privacy & Security if prompted. Guest networks and VPNs can block discovery. Try a pairing code and enter the connection address manually.")
+            tip("Which port should I use?", "Pair with the address in the pairing dialog. Connect with the address on the main Wireless debugging screen. Check it again whenever Wi-Fi changes.")
+            tip("Already paired?", "Turn on Wireless debugging and choose Mirror. If needed, tap this Mac under Paired devices on the phone, choose Forget, then pair again.")
+            tip("Finished mirroring?", "Stop the mirror to finish recording, then switch off Wireless debugging. To revoke this Mac’s access, choose Forget on the phone. Protected content may appear black.")
+            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
+        }.frame(width:425).padding(26)
+    }
+    func tip(_ heading:String,_ text:String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(heading).font(.headline)
+            Text(text).font(.system(size:13.5)).lineSpacing(2).foregroundStyle(secondaryText).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+}

@@ -1,0 +1,101 @@
+<p align="center">
+  <img src="docs/images/icon.png" width="100" alt="Airglass app icon">
+</p>
+
+<h1 align="center">Airglass</h1>
+
+<p align="center">
+  Mirror an Android phone on your Mac over Wi-Fi and keep the USB-C port free.
+</p>
+
+<p align="center">
+  <a href="#installation">Installation</a> ·
+  <a href="#first-connection">First connection</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
+
+![Airglass showing where to find Build number and enable Wireless debugging on Android](docs/images/prepare.png)
+
+Airglass is a native SwiftUI app that guides you through Android’s Wireless debugging setup. It runs [adb](https://developer.android.com/tools/adb) and [scrcpy](https://github.com/Genymobile/scrcpy) behind the scenes. After installation, you can pair, reconnect, and record from the app.
+
+- **Pair by QR code or six-digit code.** Illustrated steps show where to find the settings and which port to use.
+- **Check your connection.** The Wi-Fi badge shows the Mac’s signal strength and network name when available.
+- **Choose a phone.** Airglass lists connected wireless devices and opens the selected screen in a separate window.
+- **Record an MP4.** Keep using the phone’s touchscreen while the Mac records its display. Audio stays on the phone.
+
+## Installation
+
+You’ll need a Mac running macOS 14 or later with Xcode installed, an Android 11 or later phone with Wireless debugging, and a trusted Wi-Fi network that lets the two devices communicate. Airglass has been built and tested on Apple silicon.
+
+### 1. Install the tools
+
+With [Homebrew](https://brew.sh/) installed, run the following in Terminal.
+
+```sh
+brew install scrcpy
+brew install --cask android-platform-tools
+```
+
+Skip the second command if Android Studio already installed SDK Platform-Tools. Airglass looks for adb in `~/Library/Android/sdk/platform-tools` first. It also checks `/opt/homebrew/bin` and `/usr/local/bin` for both tools.
+
+### 2. Build and open Airglass
+
+```sh
+git clone https://github.com/jasonthename/Airglass.git
+cd Airglass
+./build.sh
+open build/Airglass.app
+```
+
+The build script compiles the app, creates the icon, and signs the bundle locally. For everyday use, quit Airglass and drag `build/Airglass.app` into Applications. Keep adb and scrcpy installed.
+
+## First connection
+
+1. **Prepare the phone.** Connect both devices to the same Wi-Fi network. In Android Settings, open **About phone** and tap **Build number** seven times. On Samsung, look under **Software information**. Skip this step if Developer options is already enabled.
+2. **Enable Wireless debugging.** In **Developer options**, turn on **Wireless debugging** and tap its name to open the settings. Approve the network only if you trust it.
+3. **Pair.** Click **Continue to pairing** in Airglass. On the phone, choose **Pair device with QR code** and scan the code on your Mac using the scanner that opens. For manual pairing, choose **Pairing code** in Airglass, then **Pair device with pairing code** on the phone. Keep that dialog open while entering the address and six digits.
+4. **Connect.** Airglass checks for the phone automatically. If it doesn’t appear, enter **IP address & port** from the main Wireless debugging screen and click **Connect**.
+
+### Which port should I use?
+
+The pairing dialog and the main Wireless debugging screen usually show different ports. Use the values from your own phone. The screenshots below use sample data.
+
+| Pairing dialog | Main Wireless debugging screen |
+| --- | --- |
+| ![Pairing code screen showing the example pairing port 37123](docs/images/pair.png) | ![Connection screen showing the example connection port 41235](docs/images/connect.png) |
+| Enter the pairing address and six-digit code together. | Use the connection address if automatic discovery fails. |
+
+### Mirror and record
+
+Choose your phone and click **Start mirroring**. For a recording, switch on **Record screen to MP4** before starting, choose a save location, then click **Stop mirroring** when you’re done to finish writing the file.
+
+<p align="center">
+  <img src="docs/images/mirror.png" width="680" alt="Ready to mirror with a sample phone selected and the optional MP4 recording switch">
+</p>
+
+Airglass uses a view-only stream with a maximum dimension of 1920 pixels, up to 30 fps, and an 8 Mbps target bitrate. The MP4 captures the mirrored display without audio. Protected content may appear black.
+
+**Next time**, enable Wireless debugging and open Airglass. If your phone is already connected, Airglass opens the Mirror step. Otherwise, click **Already paired? Connect** and check the current port on your phone.
+
+## Privacy and permissions
+
+- **Local Network** lets the Mac discover and connect to your phone. Allow access if macOS asks.
+- **Location Services** is optional. macOS may hide the network name until you grant access from the Wi-Fi badge. Airglass does not request your coordinates.
+- **Debugging access** is broader than the view-only mirror. Keep pairing codes private. Stopping the mirror leaves adb pairing intact. Turn off Wireless debugging when finished. To revoke access, select this Mac under **Paired devices** on the phone and tap **Forget**.
+
+## Troubleshooting
+
+| Symptom | What to try |
+| --- | --- |
+| Wireless debugging is missing | Search Android Settings for **Developer options**. Device policies and manufacturer restrictions can limit access. |
+| QR scanning stalls | Generate a new QR code or switch to six-digit pairing. Check Local Network permission and whether the Wi-Fi network isolates devices. |
+| The phone paired but won’t connect | Recheck the current connection port. It can change when the phone rejoins Wi-Fi. VPNs and guest networks can block discovery. |
+| Airglass can’t find a tool | Confirm the installation paths above and reopen Airglass after installing the missing tool. |
+
+## Development
+
+Run `./test.sh` from the repository root. The tests simulate adb and scrcpy, check device selection and connection errors, verify recording arguments, and decode a generated QR image with Apple Vision. Live mirroring and MP4 playback still need verification on a physical phone.
+
+The SwiftUI screens and illustrations are in [Main.swift](Main.swift) and [Artwork.swift](Artwork.swift). [Session.swift](Session.swift) manages pairing and session state. [Bridge.swift](Bridge.swift) launches the external tools and parses their output.
+
+See Google’s [wireless debugging guide](https://developer.android.com/tools/adb#wireless) and [ADB Wi-Fi architecture](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/adb_wifi.md) for protocol details.
