@@ -80,6 +80,22 @@ final class Session: ObservableObject {
     @Published var paired: Endpoint?
     @Published var manual = false
     @Published var record = false
+    @Published var autoResume = true
+    @Published private(set) var reconnecting = false
+    @Published private(set) var retryUntil = Date()
+    @Published private(set) var clips: [Receipt] = []
+    @Published private(set) var part = 1
+    @Published private(set) var recoveryMessage: String?
+    private var firstDestination: URL?
+    private var identityTask: Task<ResumeTarget?, Never>?
+    private var monitor: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var exportTail: Task<Void, Never>?
+    private var stalled = false
+    private var retryDeadline: ContinuousClock.Instant?
+    var retryLimit: Duration = .seconds(300)
+    var retryInterval: Duration = .seconds(2)
+    var heartbeatInterval: Duration = .seconds(4)
     @Published var receipt: Receipt?
     @Published private(set) var exporting = false
     @Published var live: Phone?
@@ -250,9 +266,35 @@ final class Session: ObservableObject {
         guard !locked else { return }
         epoch += 1
         receipt = nil
+        clips = []
+        part = 1
+        recoveryMessage = nil
+        firstDestination = plan?.destination
         error = nil
         record = plan != nil
-        let process = bridge.mirror(phone, recording: plan?.capture)
+        guard startProcess(phone, plan:plan) else {
+            error = "Couldn’t launch scrcpy. Check its Homebrew installation."
+            return
+        }
+        if plan != nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options:[.userInitiated, .idleSystemSleepDisabled], reason:"Recording and saving Android video")
+            if autoResume {
+                let token = epoch
+                identityTask = Task { [bridge, services] in
+                    let target = await ResumeTarget.identify(phone, services:services, using:bridge)
+                    if self.epoch == token && target == nil && !Task.isCancelled {
+                        self.recoveryMessage = "Auto-resume unavailable. Airglass couldn’t verify this phone’s identity."
+                    }
+                    return target
+                }
+                monitorConnection()
+            }
+        }
+    }
+
+    private func startProcess(_ phone: Phone, plan: Recording?) -> Bool {
+        let process = bridge.mirror(phone, recording:plan?.capture)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] task in
@@ -263,64 +305,186 @@ final class Session: ObservableObject {
             running = process
             recording = plan
             live = phone
-            if plan != nil {
-                activity = ProcessInfo.processInfo.beginActivity(
-                    options: [.userInitiated, .idleSystemSleepDisabled], reason: "Recording and saving Android video")
-                log.notice("Recording started")
+            if plan != nil { log.notice("Recording started, part \(self.part)") }
+            return true
+        } catch { return false }
+    }
+
+    // TCP can linger after a Wi-Fi outage. A static Android display can also
+    // produce no frames, so require repeated failed device checks as well.
+    private func monitorConnection() {
+        monitor?.cancel()
+        guard let running, let capture = recording?.capture, let phone = live else { return }
+        monitor = Task { [weak self, bridge, identityTask, heartbeatInterval] in
+            guard let target = await identityTask?.value else { return }
+            var failures = 0
+            var size = -1
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:heartbeatInterval) } catch { return }
+                guard running.isRunning else { return }
+                let current = (try? capture.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+                defer { size = current }
+                if current > size { failures = 0; continue }
+                let id = await ResumeTarget.read(target.property, from:phone, using:bridge)
+                guard !Task.isCancelled, let self, self.running === running,
+                      running.isRunning, !self.stopping else { return }
+                failures = id == target.value ? 0 : failures + 1
+                if failures >= 3 {
+                    let latest = (try? capture.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+                    if latest > current { failures = 0; continue }
+                    self.stalled = true
+                    self.interrupt(running)
+                    return
+                }
             }
-        } catch { self.error = "Couldn’t launch scrcpy. Check its Homebrew installation." }
+        }
     }
 
     private func finished(_ process: Process) async {
         guard process === running else { return }
-        let code = process.terminationStatus
-        let reason = process.terminationReason == .uncaughtSignal ? "signal" : "exit"
-        let requested = stopping
-        log.notice("Mirror ended: \(reason, privacy: .public) \(code), stop requested: \(requested)")
+        monitor?.cancel()
+        monitor = nil
         running = nil
-        if let plan = recording {
-            stopping = true
-            exporting = true
-            let end: RecordingEnd
-            if requested { end = .requested }
-            else if process.terminationReason == .uncaughtSignal { end = .interrupted }
-            else if code == 2 { end = .disconnected }
-            else if code == 0 { end = .mirrorClosed }
-            else { end = .interrupted }
+        let code = process.terminationStatus
+        let requested = stopping
+        let end: RecordingEnd
+        if requested { end = .requested }
+        else if stalled { end = .disconnected }
+        else if process.terminationReason == .uncaughtSignal { end = .interrupted }
+        else if code == 2 { end = .disconnected }
+        else if code == 0 { end = .mirrorClosed }
+        else { end = .interrupted }
+        stalled = false
+        log.notice("Mirror ended, code \(code), stop requested: \(requested)")
+        guard let plan = recording else {
+            if code != 0 && !requested { error = "Mirror interrupted. Check Wireless debugging and your Wi-Fi, then try again." }
+            live = nil
+            stopping = false
+            return
+        }
+        let hasData = ((try? plan.capture.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0) > 0
+        let startupFailed = !requested && part > 1 && !hasData && code == 1 && process.terminationReason == .exit
+        if !startupFailed || FileManager.default.fileExists(atPath:plan.capture.path) {
+            enqueueExport(plan, end:end)
+        }
+        if (end == .disconnected || startupFailed), identityTask != nil, quitReply == nil {
+            if hasData || retryDeadline == nil { retryDeadline = .now.advanced(by: retryLimit) }
+            beginRecovery()
+        } else {
+            await finishSession()
+        }
+    }
 
-            let result = await Task.detached(priority: .userInitiated) { try plan.finish() }.result
+    // Exports run in order, independently of the next mirror. Even a long
+    // rotation conversion must not add to the outage.
+    private func enqueueExport(_ plan: Recording, end: RecordingEnd) {
+        let previous = exportTail
+        exportTail = Task {
+            await previous?.value
+            let result = await Task.detached(priority:.utility) { try plan.finish() }.result
             switch result {
             case .success(let info):
                 log.notice("Verified MP4, packets: \(info.frames)")
-                receipt = Receipt(end: end, movie: plan.destination, duration: info.duration, recovery: nil)
+                clips.append(Receipt(end:end, movie:plan.destination, duration:info.duration, recovery:nil))
             case .failure(let failure):
                 let kind = (failure as? Recording.Failure).map { String(describing:$0) } ?? "file access"
-                log.error("Recording export failed: \(kind, privacy: .public)")
-                let kept = FileManager.default.fileExists(atPath: plan.capture.path)
-                receipt = Receipt(end: end, movie: nil, duration: nil, recovery: kept ? plan.capture : nil)
+                log.error("Recording export failed: \(kind, privacy:.public)")
+                let kept = FileManager.default.fileExists(atPath:plan.capture.path)
+                clips.append(Receipt(end:end, movie:nil, duration:nil, recovery:kept ? plan.capture : nil))
             }
-            if let activity { ProcessInfo.processInfo.endActivity(activity) }
-            activity = nil
-            recording = nil
-            exporting = false
-        } else if code != 0 && !requested {
-            error = "Mirror interrupted. Check Wireless debugging and your Wi-Fi, then try again."
         }
+    }
+
+    private func beginRecovery() {
+        if let retryDeadline {
+            let interval = ContinuousClock.now.duration(to:retryDeadline).components
+            retryUntil = Date().addingTimeInterval(Double(interval.seconds) + Double(interval.attoseconds) / 1e18)
+        }
+        reconnecting = true
+        recoveryTask = Task {
+            guard let target = await identityTask?.value, let firstDestination, let retryDeadline else {
+                if !Task.isCancelled {
+                    recoveryMessage = "Couldn’t verify the original phone. Reconnect manually."
+                    await finishSession()
+                }
+                return
+            }
+            var attempt = 0
+            while !Task.isCancelled && ContinuousClock.now < retryDeadline {
+                do { try await Task.sleep(for:retryInterval) } catch { return }
+                guard !Task.isCancelled, ContinuousClock.now < retryDeadline else { break }
+                let found = await target.attempt(using:bridge, nearby:bonjour.services, attempt:attempt)
+                attempt += 1
+                guard !Task.isCancelled, reconnecting, ContinuousClock.now < retryDeadline else { break }
+                guard let found else { continue }
+                do {
+                    let (next, index) = try Recording.nextPart(of:firstDestination, startingAt:part + 1)
+                    part = index
+                    guard startProcess(found, plan:next) else {
+                        recoveryMessage = "Couldn’t restart scrcpy. Start a new recording manually."
+                        break
+                    }
+                    selected = found.id
+                    reconnecting = false
+                    recoveryTask = nil
+                    monitorConnection()
+                    return
+                } catch {
+                    recoveryMessage = "Couldn’t create the next clip. Check the save folder."
+                    break
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if recoveryMessage == nil { recoveryMessage = "Retry time expired. Check Wireless debugging and reconnect. Pair again if Android asks." }
+            await finishSession()
+        }
+    }
+
+    private func finishSession() async {
+        stopping = true
+        reconnecting = false
+        exporting = true
+        recoveryTask = nil
+        retryDeadline = nil
+        identityTask?.cancel()
+        identityTask = nil
+        await exportTail?.value
+        exportTail = nil
+        receipt = clips.last
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+        recording = nil
         live = nil
+        exporting = false
         stopping = false
         if let reply = quitReply {
             quitReply = nil
-            reply(receipt?.movie != nil)
+            reply(!clips.isEmpty && clips.allSatisfy { $0.movie != nil })
         }
     }
 
     func stop() {
-        guard let running, running.isRunning, !stopping else { return }
+        guard !stopping else { return }
+        if reconnecting {
+            stopping = true
+            recoveryTask?.cancel()
+            reconnecting = false
+            recoveryMessage = "Reconnection canceled. No further clips will start."
+            Task { await finishSession() }
+            return
+        }
+        guard let running else { return }
         stopping = true
         log.notice("Stop requested in Airglass")
-        running.interrupt()
-        DispatchQueue.main.asyncAfter(deadline: .now()+5) {
-            if running.isRunning { running.terminate() }
+        monitor?.cancel()
+        interrupt(running)
+    }
+
+    private func interrupt(_ process: Process) {
+        guard process.isRunning else { return }
+        process.interrupt()
+        DispatchQueue.main.asyncAfter(deadline:.now()+5) {
+            if process.isRunning { process.terminate() }
         }
     }
 
@@ -329,7 +493,7 @@ final class Session: ObservableObject {
             stop()
             return .terminateNow
         }
-        if !stopping {
+        if !stopping && !reconnecting {
             let prompt = NSAlert()
             prompt.messageText = "Stop recording and quit Airglass?"
             prompt.informativeText = "Airglass will stop the mirror and finish saving the MP4 before quitting."

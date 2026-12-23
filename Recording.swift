@@ -17,7 +17,7 @@ struct Recording: Sendable {
         let duration: Double?
     }
 
-    init(destination: URL) throws {
+    init(destination: URL, allowReplacement: Bool = true) throws {
         let fm = FileManager.default
         guard let bin = ["/opt/homebrew/bin", "/usr/local/bin"].first(where: {
             fm.isExecutableFile(atPath: $0 + "/ffmpeg") && fm.isExecutableFile(atPath: $0 + "/ffprobe")
@@ -26,6 +26,7 @@ struct Recording: Sendable {
         ffprobe = URL(fileURLWithPath: bin + "/ffprobe")
         self.destination = destination
         original = try Self.fileIdentity(destination)
+        if !allowReplacement && original != nil { throw Failure.changedDestination }
         let folder = destination.deletingLastPathComponent()
         let key = UUID().uuidString
         capture = folder.appendingPathComponent("Airglass Capture " + key + ".mkv")

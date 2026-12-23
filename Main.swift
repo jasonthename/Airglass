@@ -86,6 +86,9 @@ struct Home: View {
             let window = NSApp.windows.first { $0.identifier?.rawValue == "airglass" || $0.title == "Airglass" }
             window?.standardWindowButton(.closeButton)?.isEnabled = phone == nil || !session.record
         }
+        .onChange(of: session.reconnecting) { _, active in
+            if active { confirmStop = false }
+        }
         .task { await session.poll() }
         .task {
             while !Task.isCancelled {
@@ -95,12 +98,17 @@ struct Home: View {
         }
     }
     @ViewBuilder var art: some View {
-        if session.exporting || session.receipt != nil {
-            let failed = session.receipt != nil && session.receipt?.movie == nil
+        if session.reconnecting {
+            VStack(spacing:22) {
+                Image(systemName:"wifi.exclamationmark").font(.system(size:62,weight:.medium))
+                Text("Recording paused").font(.headline)
+            }.foregroundStyle(blue)
+        } else if session.exporting || session.receipt != nil {
+            let failed = session.receipt != nil && session.clips.contains { $0.movie == nil }
             VStack(spacing:22) {
                 Image(systemName: session.exporting ? "film.stack" : failed ? "exclamationmark.triangle" : "checkmark.circle")
                     .font(.system(size:72,weight:.light))
-                Text(session.exporting ? "Preparing MP4" : failed ? "Check recording" : "MP4 saved").font(.headline)
+                Text(session.exporting ? "Preparing MP4" : failed ? "Check recording" : session.clips.count > 1 ? "Clips saved" : "MP4 saved").font(.headline)
             }.foregroundStyle(failed ? Color.orange : blue)
         } else if session.page == .pair && session.qr {
             VStack(spacing:25) {
@@ -240,17 +248,78 @@ struct Home: View {
         }
         link("Already paired? Connect") { session.go(.mirror) }
     }
+    @ViewBuilder var recoveryPanel: some View {
+        title("Reconnecting…")
+        detail("Recording paused. Airglass will look for the same phone for up to five minutes. Recording resumes in a new clip as soon as it reconnects.")
+        Spacer()
+        HStack(spacing:10) {
+            ProgressView().controlSize(.small)
+            Text("Waiting for Wireless debugging").fontWeight(.medium)
+            Spacer()
+            Text(timerInterval:Date()...max(Date(),session.retryUntil), countsDown:true)
+                .monospacedDigit().frame(width:58).foregroundStyle(blue)
+        }
+        let completed = session.clips.compactMap(\.movie)
+        if completed.isEmpty {
+            Text("Earlier captures are kept separately.").foregroundStyle(secondaryText).padding(.top,12)
+        } else {
+            Button { NSWorkspace.shared.activateFileViewerSelecting(completed) } label: {
+                Label("Show saved clips in Finder", systemImage:"folder")
+            }.foregroundStyle(blue).padding(.top,12)
+        }
+        Spacer()
+        detail("Keep the Mac open and both devices on the same Wi-Fi. If Android revoked access, cancel and pair again.")
+        Spacer()
+        Button { session.stop() } label: {
+            Label("Cancel reconnect",systemImage:"xmark")
+        }.buttonStyle(Action())
+    }
+    @ViewBuilder func multipleClips(_ last: Receipt) -> some View {
+        let saved = session.clips.filter { $0.movie != nil }.count
+        let files = session.clips.compactMap { $0.movie ?? $0.recovery }
+        title("\(saved) of \(session.clips.count) clips saved")
+        detail(LocalizedStringKey(session.recoveryMessage ?? last.end.explanation))
+        ScrollView {
+            VStack(spacing:10) {
+                ForEach(Array(session.clips.indices), id:\.self) { i in
+                    let clip = session.clips[i]
+                    let url = clip.movie ?? clip.recovery
+                    Button {
+                        if let movie = clip.movie { NSWorkspace.shared.open(movie) }
+                        else if let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    } label: {
+                        HStack {
+                            Image(systemName:clip.movie == nil ? "exclamationmark.triangle" : "play.circle")
+                            Text(url?.lastPathComponent ?? "No footage received").lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(clip.movie != nil ? clip.length : clip.recovery == nil ? "Failed" : "MKV")
+                        }.padding(10).background(mist,in:RoundedRectangle(cornerRadius:9))
+                    }.disabled(url == nil)
+                }
+            }
+        }.padding(.vertical,16)
+        if !files.isEmpty {
+            Button { NSWorkspace.shared.activateFileViewerSelecting(files) } label: {
+                Label("Show clips in Finder",systemImage:"folder")
+            }.foregroundStyle(blue).padding(.bottom,15)
+        }
+        primary("Done","checkmark") { session.receipt = nil }
+    }
     @ViewBuilder var mirror: some View {
-        if session.exporting {
+        if session.reconnecting {
+            recoveryPanel
+        } else if session.exporting {
             title("Saving your recording")
             detail("Airglass is preparing a QuickTime-compatible MP4 and checking the frame count and duration.")
             Spacer()
             ProgressView().controlSize(.large).frame(maxWidth:.infinity)
             Spacer()
             detail("Long recordings with screen rotations take more time. Keep your Mac open until saving finishes.")
+        } else if let receipt = session.receipt, session.clips.count > 1 {
+            multipleClips(receipt)
         } else if let receipt = session.receipt {
             title(receipt.movie != nil ? "Recording saved" : "MP4 couldn’t be saved")
-            detail(LocalizedStringKey(receipt.end.explanation))
+            detail(LocalizedStringKey(session.recoveryMessage ?? receipt.end.explanation))
             Spacer()
             if let url = receipt.movie {
                 Label("MP4  ·  " + receipt.length, systemImage: "film").font(.headline)
@@ -275,8 +344,13 @@ struct Home: View {
             detail("**\(phone.model)** is open in a separate window. Use your phone to control it.")
             Spacer()
             if session.record {
-                Label("Recording screen", systemImage:"record.circle").foregroundStyle(.red).fontWeight(.semibold).padding(.bottom,16)
-                detail("Keep the Mac open and both devices on Wi-Fi. Closing the mirror window ends the recording.")
+                Label("Recording clip " + String(session.part), systemImage:"record.circle").foregroundStyle(.red).fontWeight(.semibold).padding(.bottom,16)
+                if let warning = session.recoveryMessage {
+                    detail(LocalizedStringKey(warning))
+                } else if session.autoResume {
+                    detail("If Wi-Fi drops, Airglass will try to resume in a new clip for five minutes.")
+                }
+                detail("Keep the Mac open. Closing the mirror ends the recording.").padding(.top,10)
             } else {
                 detail("When you’re finished, turn off **Wireless debugging** on your phone.")
             }
@@ -304,6 +378,11 @@ struct Home: View {
                 }
             }.labelsHidden().controlSize(.large).frame(maxWidth:.infinity)
             Toggle("Record screen to MP4",isOn:$session.record).toggleStyle(.switch).controlSize(.small).padding(.vertical,13)
+            if session.record {
+                Toggle("Resume in a new clip after a disconnect",isOn:$session.autoResume)
+                    .toggleStyle(.switch).controlSize(.small).padding(.bottom,9)
+                    .help("Look for this phone for five minutes. Recording resumes only if Android still authorizes this Mac.")
+            }
             detail("View only  ·  1920 px max  ·  30 fps max  ·  8 Mbps")
             Spacer()
             alerts

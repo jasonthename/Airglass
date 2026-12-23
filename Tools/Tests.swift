@@ -106,5 +106,6 @@ struct Tests {
         precondition(reconnect.page == .mirror && reconnect.chosen != nil)
         print("PASS  QR image decoded by Vision, exact service match, mocked QR pairing, pairing-port guard, reopen")
         try await RecordingTests.run(in:dir)
+        try await ReconnectTests.run(in:dir)
     }
 }
