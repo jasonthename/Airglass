@@ -11,3 +11,8 @@ xcuserdata/
 .env
 .env.*
 *.mkv
+
+# Local Android packages and signing material
+*.apk
+*.jks
+*.keystore

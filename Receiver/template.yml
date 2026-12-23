@@ -1,0 +1,28 @@
+logLevel: info
+authInternalUsers:
+  - user: any
+    ips: ["PHONE"]
+    permissions:
+      - action: publish
+        path: live/airglass
+  - user: any
+    ips: ["127.0.0.1"]
+    permissions:
+      - action: read
+        path: live/airglass
+rtmpAddress: MAC_TAILSCALE_IP:1935
+rtspAddress: 127.0.0.1:18554
+rtspTransports: [tcp]
+hls: false
+webrtc: false
+srt: false
+moq: false
+paths:
+  live/airglass:
+    overridePublisher: false
+    record: true
+    recordPath: 'DIRECTORY/%path/Airglass-%Y-%m-%d_%H-%M-%S-%f_%z'
+    recordFormat: fmp4
+    recordDeleteAfter: 0s
+    recordPartDuration: 1s
+    recordSegmentDuration: 1h

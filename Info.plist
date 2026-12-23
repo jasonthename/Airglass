@@ -7,12 +7,12 @@
 <key>CFBundleIdentifier</key><string>local.airglass.AndroidMirror</string>
 <key>CFBundleIconFile</key><string>Airglass.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.2.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.3.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocationUsageDescription</key><string>Show your Mac’s Wi-Fi network name so you can match it on your Android phone. Airglass does not request your coordinates.</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Show your Mac’s Wi-Fi name to help you connect the phone to the same network.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Find and connect to your Android phone for wireless screen mirroring.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Connect to your Android phone for screen mirroring and receive its stream over Tailscale.</string>
 <key>NSBonjourServices</key><array><string>_adb-tls-pairing._tcp</string><string>_adb-tls-connect._tcp</string></array>
 </dict></plist>

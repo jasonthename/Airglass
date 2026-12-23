@@ -5,6 +5,22 @@ import Vision
 @main
 struct Tests {
     @MainActor static func main() async throws {
+        let receiver = PrivateReceiver()
+        receiver.mac = "100.64.0.2"
+        receiver.phones = [AndroidPeer(HostName:"Test",TailscaleIPs:["100.65.0.3"],OS:"android",Online:false)]
+        precondition(!receiver.known && !receiver.ready)
+        receiver.chosen = "100.65.0.3"
+        precondition(receiver.known && !receiver.ready)
+        receiver.phones[0].Online = true
+        precondition(receiver.ready)
+        receiver.previewOpen = true
+        receiver.receive("[RTMP] [conn 100.65.0.3:45678] is publishing to path 'live/airglass'")
+        precondition(receiver.live && receiver.received)
+        receiver.receive("[RTMP] [conn 100.65.0.4:45679] closed: no permission")
+        precondition(receiver.live)
+        receiver.receive("[RTMP] [conn 100.65.0.3:45678] closed: EOF")
+        precondition(!receiver.live && !receiver.previewOpen)
+        print("PASS  Tailscale selection, offline listener, publisher identity and disconnect")
         let bad = ["", "192.168.1.10", "127.0.0.1:0", "192.168.1.5:65000 foo", "300.1.2.3:33333", "host:5555", "10.0.0.2:65536", "10.0.0.4:-1","--help"]
         for value in bad { precondition(Endpoint(value) == nil, value) }
         precondition(Endpoint(" 192.168.1.10:41235 ")?.address == "192.168.1.10:41235")

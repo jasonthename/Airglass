@@ -3,13 +3,23 @@ import AppKit
 
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let session = Session()
+    let receiver = PrivateReceiver()
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        session.requestTermination(sender)
+        if receiver.live {
+            let prompt = NSAlert()
+            prompt.messageText = "Stop recording and quit Airglass?"
+            prompt.informativeText = "Your current clip will be saved. Stop sharing on your phone to end retries."
+            prompt.addButton(withTitle: "Keep recording")
+            prompt.addButton(withTitle: "Save and quit")
+            guard prompt.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        receiver.stop()
+        return session.requestTermination(sender)
     }
 }
 
@@ -19,7 +29,7 @@ struct Airglass: App {
     @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
     var body: some Scene {
         Window("Airglass", id:"airglass") {
-            Home(session:delegate.session)
+            Home(session:delegate.session, receiver:delegate.receiver)
                 .preferredColorScheme(.light)
         }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
         .commands { CommandGroup(replacing:.newItem) {} }
@@ -38,6 +48,8 @@ struct Action: ButtonStyle {
 
 struct Home: View {
     @ObservedObject var session: Session
+    @ObservedObject var receiver: PrivateReceiver
+    @State private var useSender = true
     @StateObject private var wifi = WiFi()
     @State private var network = false
     @State private var help = false
@@ -48,6 +60,17 @@ struct Home: View {
                 Image(systemName:"rectangle.on.rectangle").font(.system(size:18,weight:.bold)).foregroundStyle(blue)
                 Text("Airglass").font(.system(size:18,weight:.bold)).tracking(-0.45)
                 Spacer()
+                Picker("Connection", selection:$useSender) {
+                    Text("Airglass app").tag(true)
+                    Text("Wireless debugging").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:280)
+                    .disabled(receiver.running || session.locked || session.exporting || session.reconnecting)
+                Spacer()
+                if useSender {
+                    Label(receiver.mac.isEmpty ? "Tailscale" : "Tailscale connected",systemImage:receiver.mac.isEmpty ? "network" : "lock.fill")
+                        .font(.system(size:12.5,weight:.medium)).foregroundStyle(receiver.mac.isEmpty ? secondaryText : blue)
+                        .padding(.horizontal,12).frame(height:31).background(mist,in:Capsule())
+                } else {
                 Button { wifi.refresh(); network.toggle() } label: {
                     HStack(spacing:7) {
                         Image(systemName:wifi.enabled ? "wifi" : "wifi.slash").foregroundStyle(blue)
@@ -63,7 +86,11 @@ struct Home: View {
                 Button { help.toggle() } label: {
                     Image(systemName:"questionmark.circle").font(.system(size:19)).foregroundStyle(secondaryText).frame(width:31,height:31)
                 }.help("Connection help").sheet(isPresented:$help) { HelpSheet() }
+                }
             }.padding(.leading,86).padding(.trailing,20).frame(height:60)
+            if useSender {
+                ReceiverFlow(m:receiver)
+            } else {
             HStack(spacing:0) {
                 ZStack {
                     GridPaper()
@@ -79,6 +106,7 @@ struct Home: View {
                     }
                 }.padding(.horizontal,38).padding(.vertical,21).frame(maxWidth:.infinity)
             }.padding(.leading,18).padding(.bottom,18)
+            }
         }.font(.system(size:14)).foregroundStyle(ink).tint(blue).buttonStyle(.plain)
         .frame(width:848,height:596).background(.white).ignoresSafeArea()
         .onChange(of: session.live) { _, phone in
@@ -89,8 +117,12 @@ struct Home: View {
         .onChange(of: session.reconnecting) { _, active in
             if active { confirmStop = false }
         }
-        .task { await session.poll() }
-        .task {
+        .onChange(of:useSender) { _, sender in
+            if sender && session.page == .pair { session.go(.prepare) }
+        }
+        .task(id:useSender) { if !useSender { await session.poll() } }
+        .task(id:useSender) {
+            guard !useSender else { return }
             while !Task.isCancelled {
                 wifi.refresh()
                 try? await Task.sleep(nanoseconds:5_000_000_000)
