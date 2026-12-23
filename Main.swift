@@ -8,7 +8,9 @@ import AppKit
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { session.quit() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        session.requestTermination(sender)
+    }
 }
 
 #if !TESTING
@@ -39,6 +41,7 @@ struct Home: View {
     @StateObject private var wifi = WiFi()
     @State private var network = false
     @State private var help = false
+    @State private var confirmStop = false
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:9) {
@@ -78,6 +81,11 @@ struct Home: View {
             }.padding(.leading,18).padding(.bottom,18)
         }.font(.system(size:14)).foregroundStyle(ink).tint(blue).buttonStyle(.plain)
         .frame(width:848,height:596).background(.white).ignoresSafeArea()
+        .onChange(of: session.live) { _, phone in
+            if phone == nil { confirmStop = false }
+            let window = NSApp.windows.first { $0.identifier?.rawValue == "airglass" || $0.title == "Airglass" }
+            window?.standardWindowButton(.closeButton)?.isEnabled = phone == nil || !session.record
+        }
         .task { await session.poll() }
         .task {
             while !Task.isCancelled {
@@ -87,7 +95,14 @@ struct Home: View {
         }
     }
     @ViewBuilder var art: some View {
-        if session.page == .pair && session.qr {
+        if session.exporting || session.receipt != nil {
+            let failed = session.receipt != nil && session.receipt?.movie == nil
+            VStack(spacing:22) {
+                Image(systemName: session.exporting ? "film.stack" : failed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .font(.system(size:72,weight:.light))
+                Text(session.exporting ? "Preparing MP4" : failed ? "Check recording" : "MP4 saved").font(.headline)
+            }.foregroundStyle(failed ? Color.orange : blue)
+        } else if session.page == .pair && session.qr {
             VStack(spacing:25) {
                 if let code = session.pairingImage {
                     QRPanel(code:code)
@@ -226,14 +241,57 @@ struct Home: View {
         link("Already paired? Connect") { session.go(.mirror) }
     }
     @ViewBuilder var mirror: some View {
-        if let phone = session.live {
+        if session.exporting {
+            title("Saving your recording")
+            detail("Airglass is preparing a QuickTime-compatible MP4 and checking the frame count and duration.")
+            Spacer()
+            ProgressView().controlSize(.large).frame(maxWidth:.infinity)
+            Spacer()
+            detail("Long recordings with screen rotations take more time. Keep your Mac open until saving finishes.")
+        } else if let receipt = session.receipt {
+            title(receipt.movie != nil ? "Recording saved" : "MP4 couldn’t be saved")
+            detail(LocalizedStringKey(receipt.end.explanation))
+            Spacer()
+            if let url = receipt.movie {
+                Label("MP4  ·  " + receipt.length, systemImage: "film").font(.headline)
+                Text(url.lastPathComponent).lineLimit(2).truncationMode(.middle).padding(.vertical,8)
+                Button { NSWorkspace.shared.open(url) } label: {
+                    Label("Play recording", systemImage: "play.circle")
+                }.foregroundStyle(blue)
+            } else if receipt.recovery != nil {
+                detail("We kept the original MKV capture. Check your free disk space and save folder. You can try playing the capture in VLC.")
+            } else {
+                detail("No capture file was created. Check your connection and choose a writable folder.")
+            }
+            if let url = receipt.movie ?? receipt.recovery {
+                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
+                    Label("Show in Finder",systemImage:"folder")
+                }.foregroundStyle(blue).padding(.top,12)
+            }
+            Spacer()
+            primary("Done","checkmark") { session.receipt = nil }
+        } else if let phone = session.live {
             title(session.stopping ? "Stopping mirror…" : "Mirroring your phone")
             detail("**\(phone.model)** is open in a separate window. Use your phone to control it.")
             Spacer()
-            if session.record { Label("Recording screen to MP4", systemImage:"record.circle").foregroundStyle(.red).fontWeight(.semibold).padding(.bottom,16) }
-            detail("When you’re finished, turn off **Wireless debugging** on your phone.")
+            if session.record {
+                Label("Recording screen", systemImage:"record.circle").foregroundStyle(.red).fontWeight(.semibold).padding(.bottom,16)
+                detail("Keep the Mac open and both devices on Wi-Fi. Closing the mirror window ends the recording.")
+            } else {
+                detail("When you’re finished, turn off **Wireless debugging** on your phone.")
+            }
             Spacer()
-            primary("Stop mirroring","stop.fill",enabled:!session.stopping) { session.stop() }
+            Button {
+                if session.record { confirmStop = true } else { session.stop() }
+            } label: {
+                Label(session.record ? "Stop & save recording" : "Stop mirroring", systemImage:"stop.fill")
+            }.buttonStyle(Action()).disabled(session.stopping)
+             .alert("End this recording?", isPresented: $confirmStop) {
+                Button("Keep recording", role:.cancel) {}.keyboardShortcut(.defaultAction)
+                Button("Stop & save") { session.stop() }
+             } message: {
+                Text("This stops the mirror and saves everything captured so far.")
+             }
         } else if !session.manual && !session.phones.isEmpty && (session.chosen != nil || session.paired == nil) {
             title("Ready to mirror")
             detail("Your screen will open in a separate window. Control your phone directly. Audio stays on the phone.")
@@ -247,11 +305,6 @@ struct Home: View {
             }.labelsHidden().controlSize(.large).frame(maxWidth:.infinity)
             Toggle("Record screen to MP4",isOn:$session.record).toggleStyle(.switch).controlSize(.small).padding(.vertical,13)
             detail("View only  ·  1920 px max  ·  30 fps max  ·  8 Mbps")
-            if let url = session.saved {
-                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
-                    Label("Show recording in Finder",systemImage:"folder")
-                }.foregroundStyle(blue).padding(.top,12)
-            }
             Spacer()
             alerts
             primary(session.record ? "Choose file & mirror" : "Start mirroring","rectangle.on.rectangle",enabled:session.chosen != nil) { session.startMirror() }
@@ -325,7 +378,7 @@ struct HelpSheet: View {
             tip("Phone isn’t showing up?", "Use the same trusted Wi-Fi on both devices. Allow Local Network access in Mac Privacy & Security if prompted. Guest networks and VPNs can block discovery. Try a pairing code and enter the connection address manually.")
             tip("Which port should I use?", "Pair with the address in the pairing dialog. Connect with the address on the main Wireless debugging screen. Check it again whenever Wi-Fi changes.")
             tip("Already paired?", "Turn on Wireless debugging and choose Mirror. If needed, tap this Mac under Paired devices on the phone, choose Forget, then pair again.")
-            tip("Finished mirroring?", "Stop the mirror to finish recording, then switch off Wireless debugging. To revoke this Mac’s access, choose Forget on the phone. Protected content may appear black.")
+            tip("Finished mirroring?", "Choose Stop & save recording and wait for the MP4, then switch off Wireless debugging. To revoke this Mac’s access, choose Forget on the phone. Protected content may appear black.")
             HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
         }.frame(width:425).padding(26)
     }

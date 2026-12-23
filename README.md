@@ -32,7 +32,7 @@ You’ll need a Mac running macOS 14 or later with Xcode installed, an Android 1
 With [Homebrew](https://brew.sh/) installed, run the following in Terminal.
 
 ```sh
-brew install scrcpy
+brew install scrcpy ffmpeg
 brew install --cask android-platform-tools
 ```
 
@@ -47,7 +47,7 @@ cd Airglass
 open build/Airglass.app
 ```
 
-The build script compiles the app, creates the icon, and signs the bundle locally. For everyday use, quit Airglass and drag `build/Airglass.app` into Applications. Keep adb and scrcpy installed.
+The build script compiles the app, creates the icon, and signs the bundle locally. For everyday use, quit Airglass and drag `build/Airglass.app` into Applications. Keep adb and scrcpy installed. MP4 export also uses the Homebrew ffmpeg and ffprobe executables.
 
 ## First connection
 
@@ -67,7 +67,11 @@ The pairing dialog and the main Wireless debugging screen usually show different
 
 ### Mirror and record
 
-Choose your phone and click **Start mirroring**. For a recording, switch on **Record screen to MP4** before starting, choose a save location, then click **Stop mirroring** when you’re done to finish writing the file.
+Choose your phone and click **Start mirroring**. For a recording, switch on **Record screen to MP4** before starting and choose a save location. When finished, click **Stop & save recording**, confirm, and wait for **Recording saved**. You can play the MP4 or reveal it in Finder from that screen.
+
+- **Rotation** — If you switch between portrait and landscape, Airglass fits both views into a 1920 × 1080 MP4 with black padding to preserve proportions. Single-size recordings retain the original video without re-encoding.
+- **Interruptions** — Keep the Mac open and both devices connected. Closing the scrcpy window or losing wireless debugging ends the feed. Airglass tries to save the video received so far and reports how the session ended. Start a new recording after reconnecting.
+- **Saving** — Allow space for both the capture and the exported MP4. Airglass checks the output dimensions, video packet count and duration before removing the temporary capture. If export fails, look for an `Airglass Capture … .mkv` file in the save folder. Keep it for recovery.
 
 <p align="center">
   <img src="docs/images/mirror.png" width="680" alt="Ready to mirror with a sample phone selected and the optional MP4 recording switch">
@@ -81,7 +85,7 @@ Airglass uses a view-only stream with a maximum dimension of 1920 pixels, up to 
 
 - **Local Network** lets the Mac discover and connect to your phone. Allow access if macOS asks.
 - **Location Services** is optional. macOS may hide the network name until you grant access from the Wi-Fi badge. Airglass does not request your coordinates.
-- **Debugging access** is broader than the view-only mirror. Keep pairing codes private. Stopping the mirror leaves adb pairing intact. Turn off Wireless debugging when finished. To revoke access, select this Mac under **Paired devices** on the phone and tap **Forget**.
+- **Debugging access** is broader than the view-only mirror. Keep pairing codes private. Stopping the mirror does not revoke adb pairing. Turn off Wireless debugging when finished. To revoke access, select this Mac under **Paired devices** on the phone and tap **Forget**.
 
 ## Troubleshooting
 
@@ -95,7 +99,7 @@ Airglass uses a view-only stream with a maximum dimension of 1920 pixels, up to 
 
 ## Development
 
-Run `./test.sh` from the repository root. The tests simulate adb and scrcpy, check device selection and connection errors, verify recording arguments, and decode a generated QR image with Apple Vision. QR pairing and wireless connection have also been verified with a physical Android phone. Verify live mirroring and MP4 playback separately.
+Run `./test.sh` from the repository root. The tests simulate adb and scrcpy, check device selection and connection errors, verify recording arguments, and decode a generated QR image with Apple Vision. QR pairing and wireless connection have also been verified with a physical Android phone. The recording suite uses synthetic H.264 clips to check rotation in both directions, playback with AVFoundation, disconnect handling, and recovery when saving fails. [Recording.swift](Recording.swift) contains the export and verification logic.
 
 Airglass combines adb discovery with macOS [Bonjour](Bonjour.swift) to find pairing and connection services. The SwiftUI screens and illustrations are in [Main.swift](Main.swift) and [Artwork.swift](Artwork.swift). [Session.swift](Session.swift) manages pairing and session state. [Bridge.swift](Bridge.swift) launches the external tools and parses their output.
 

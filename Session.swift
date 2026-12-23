@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CoreWLAN
 import CoreLocation
+import OSLog
 
 @MainActor
 final class WiFi: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -79,10 +80,14 @@ final class Session: ObservableObject {
     @Published var paired: Endpoint?
     @Published var manual = false
     @Published var record = false
-    @Published var saved: URL?
+    @Published var receipt: Receipt?
+    @Published private(set) var exporting = false
     @Published var live: Phone?
     @Published var stopping = false
-    private var recURL: URL?
+    private var recording: Recording?
+    private var activity: NSObjectProtocol?
+    private var quitReply: ((Bool) -> Void)?
+    private let log = Logger(subsystem: "local.airglass.AndroidMirror", category: "Recording")
     private var running: Process?
     private var didStart = false
     private var autoConnect: String?
@@ -99,6 +104,7 @@ final class Session: ObservableObject {
     func go(_ next: Page) {
         guard !locked else { return }
         epoch += 1
+        receipt = nil
         page = next
         code = ""
         error = nil
@@ -219,7 +225,7 @@ final class Session: ObservableObject {
     }
     func startMirror() {
         guard !locked, let phone = chosen else { return }
-        var url: URL?
+        var plan: Recording?
         if record {
             let picker = NSSavePanel()
             picker.title = "Save screen recording"
@@ -228,47 +234,112 @@ final class Session: ObservableObject {
             date.dateFormat = "yyyy-MM-dd HH.mm.ss"
             picker.nameFieldStringValue = "Airglass " + date.string(from: Date()) + ".mp4"
             guard picker.runModal() == .OK, let destination = picker.url else { return }
-            url = destination
+            do { plan = try Recording(destination: destination) }
+            catch Recording.Failure.tools {
+                error = "Recording requires FFmpeg. Run brew install ffmpeg in Terminal and retry."
+                return
+            } catch {
+                self.error = "This save location is unavailable. Choose another folder."
+                return
+            }
         }
+        launch(phone, plan: plan)
+    }
+
+    func launch(_ phone: Phone, plan: Recording?) {
+        guard !locked else { return }
         epoch += 1
-        saved = nil
+        receipt = nil
         error = nil
-        let process = bridge.mirror(phone, recording: url)
+        record = plan != nil
+        let process = bridge.mirror(phone, recording: plan?.capture)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] task in
-            Task { @MainActor in self?.finished(task) }
+            Task { @MainActor in await self?.finished(task) }
         }
         do {
             try process.run()
             running = process
-            recURL = url
+            recording = plan
             live = phone
+            if plan != nil {
+                activity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiated, .idleSystemSleepDisabled], reason: "Recording and saving Android video")
+                log.notice("Recording started")
+            }
         } catch { self.error = "Couldn’t launch scrcpy. Check its Homebrew installation." }
     }
-    private func finished(_ process: Process) {
+
+    private func finished(_ process: Process) async {
         guard process === running else { return }
-        if let recURL, let size = try? recURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
-            saved = recURL
-        }
-        if process.terminationStatus != 0 && !stopping {
-            error = "Mirror interrupted. Check Wireless debugging and your Wi-Fi, then try again."
-        } else if record && saved == nil { error = "No recording was saved. Check the destination and try again." }
-        recURL = nil
-        live = nil
+        let code = process.terminationStatus
+        let reason = process.terminationReason == .uncaughtSignal ? "signal" : "exit"
+        let requested = stopping
+        log.notice("Mirror ended: \(reason, privacy: .public) \(code), stop requested: \(requested)")
         running = nil
+        if let plan = recording {
+            stopping = true
+            exporting = true
+            let end: RecordingEnd
+            if requested { end = .requested }
+            else if process.terminationReason == .uncaughtSignal { end = .interrupted }
+            else if code == 2 { end = .disconnected }
+            else if code == 0 { end = .mirrorClosed }
+            else { end = .interrupted }
+
+            let result = await Task.detached(priority: .userInitiated) { try plan.finish() }.result
+            switch result {
+            case .success(let info):
+                log.notice("Verified MP4, packets: \(info.frames)")
+                receipt = Receipt(end: end, movie: plan.destination, duration: info.duration, recovery: nil)
+            case .failure(let failure):
+                let kind = (failure as? Recording.Failure).map { String(describing:$0) } ?? "file access"
+                log.error("Recording export failed: \(kind, privacy: .public)")
+                let kept = FileManager.default.fileExists(atPath: plan.capture.path)
+                receipt = Receipt(end: end, movie: nil, duration: nil, recovery: kept ? plan.capture : nil)
+            }
+            if let activity { ProcessInfo.processInfo.endActivity(activity) }
+            activity = nil
+            recording = nil
+            exporting = false
+        } else if code != 0 && !requested {
+            error = "Mirror interrupted. Check Wireless debugging and your Wi-Fi, then try again."
+        }
+        live = nil
         stopping = false
+        if let reply = quitReply {
+            quitReply = nil
+            reply(receipt?.movie != nil)
+        }
     }
+
     func stop() {
         guard let running, running.isRunning, !stopping else { return }
         stopping = true
+        log.notice("Stop requested in Airglass")
         running.interrupt()
-        DispatchQueue.main.asyncAfter(deadline: .now()+4) {
+        DispatchQueue.main.asyncAfter(deadline: .now()+5) {
             if running.isRunning { running.terminate() }
         }
     }
-    func quit() {
+
+    func requestTermination(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard recording != nil else {
+            stop()
+            return .terminateNow
+        }
+        if !stopping {
+            let prompt = NSAlert()
+            prompt.messageText = "Stop recording and quit Airglass?"
+            prompt.informativeText = "Airglass will stop the mirror and finish saving the MP4 before quitting."
+            prompt.addButton(withTitle: "Keep Recording")
+            prompt.addButton(withTitle: "Save and Quit")
+            guard prompt.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            guard recording != nil else { return .terminateNow }
+        }
+        quitReply = { ok in app.reply(toApplicationShouldTerminate: ok) }
         stop()
-        if let running, running.isRunning { running.waitUntilExit() }
+        return .terminateLater
     }
 }

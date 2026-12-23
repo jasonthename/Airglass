@@ -65,16 +65,16 @@ struct Tests {
         precondition(session.error != nil && session.code.isEmpty)
         await session.pair(session.pairingEndpoint!,secret:"012345")
         precondition(session.chosen == phones.first && session.page == .mirror)
-        let command = tools.mirror(session.chosen!,recording:file("My screen.mp4"))
+        let command = tools.mirror(session.chosen!,recording:file("My screen.mkv"))
         let args = command.arguments!
-        for arg in ["--serial=192.168.1.8:41235","--no-control","--no-audio","--max-size=1920","--max-fps=30","--video-bit-rate=8M","--record="+file("My screen.mp4").path] {
+        for arg in ["--serial=192.168.1.8:41235","--no-control","--no-audio","--max-size=1920","--max-fps=30","--video-bit-rate=8M","--record-format=mkv","--video-codec=h264","--record="+file("My screen.mkv").path] {
             precondition(args.contains(arg))
         }
         session.startMirror()
         precondition(session.live != nil)
         try await Task.sleep(nanoseconds:500_000_000)
         precondition(session.live == nil)
-        print("PASS  Mocked wrong code, leading zero, pairing, automatic connection, scrcpy start and exit, MP4 arguments")
+        print("PASS  Mocked wrong code, leading zero, pairing, automatic connection, scrcpy start and exit, capture arguments")
         let qr = Session(tools)
         qr.go(.pair)
         let ticket = qr.ticket!
@@ -105,5 +105,6 @@ struct Tests {
         await reconnect.scan()
         precondition(reconnect.page == .mirror && reconnect.chosen != nil)
         print("PASS  QR image decoded by Vision, exact service match, mocked QR pairing, pairing-port guard, reopen")
+        try await RecordingTests.run(in:dir)
     }
 }

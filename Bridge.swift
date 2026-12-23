@@ -136,7 +136,7 @@ struct Bridge {
     func mirror(_ phone: Phone, recording: URL?) -> Process {
         var args = ["--serial=" + phone.id, "--window-title=Airglass  ·  " + phone.model,
                     "--no-control", "--no-audio", "--max-size=1920", "--max-fps=30", "--video-bit-rate=8M"]
-        if let recording { args.append("--record=" + recording.path) }
+        if let recording { args += ["--video-codec=h264", "--record-format=mkv", "--record=" + recording.path] }
         return process(scrcpy, args)
     }
 }
